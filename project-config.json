@@ -1,0 +1,13 @@
+{
+    "name": "BASIC-T1",
+    "description": "Project BASIC-T1",
+    "toolkit": "basic",
+    "sources": [
+        "src/main.bas"
+    ],
+    "build": "debug",
+    "definitions": [],
+    "includes": [],
+    "args": [],
+    "compiler": ""
+}
