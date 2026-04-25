@@ -48,8 +48,8 @@ next i
 print "weights randomized and stored in ram."
 
 rem dimension arrays for our 4-token sequence
-rem input data, positional encoding, and output prediction
-dim in(nt - 1) : dim pe(nt - 1) : dim op(nt - 1)
+rem input data, targets, positional encoding, and output prediction
+dim in(nt - 1) : dim tg(nt - 1) : dim pe(nt - 1) : dim op(nt - 1)
 
 rem query, key, and value intermediate vectors
 dim qv(nt - 1): dim kv(nt - 1) : dim vv(nt - 1)
@@ -59,14 +59,67 @@ dim am(nt - 1, nt - 1)
 
 print "arrays dimensioned."
 print "wopr is listening."
-print "ready for input."
-
 
 #lineskip 1000
 rem ***************************************************
-rem module 1000: input handling and tokenization
+rem module 1000: main control loop
 rem ***************************************************
 
+print "establishing link to wopr..."
+
+menu1:
+print "========================================"
+print "    b.a.s.i.c - t1: global command      "
+print "========================================"
+print " 1. infer (single seq forward pass)"
+print " 2. train (commence learning epochs)"
+print " 3. save network weights to disk"
+print " 4. load network weights from disk"
+print " 5. terminate connection"
+print "========================================"
+
+rem get user command
+input "  command"; op
+
+rem user inference
+ui = 0 
+rem route the launch codes!
+if op = 1 then ui = 1
+if op = 1 or op = 2 then gosub 2000
+if op = 5 then goto quit
+goto menu1
+
+quit:
+print "terminating connection. goodbye."
+end
+
+#lineskip 2000
+rem ***************************************************
+rem module 2000: input tokens
+rem ***************************************************
+
+if ui = 0 then goto inpgen
+
+inptk:
+print "entering inference mode..."
+rem user input tokens
+for i = 0 to nt - 1
+    rem get user input for each token in the sequence
+    input "input token (0-99): "; tk
+    in(i) = tk
+    if tk < 0 or tk > mv then gosub badtk
+next i
+
+goto finishinp
+
+badtk:
+print "invalid token"
+i=i-1
+return
+
+#lineskip 2500
+inpgen:
+print "entering training mode..."
 print "generating training sequence:": print "[";
 
 rem generate a random 4-token sequence (digits 0-9)
@@ -79,13 +132,19 @@ for i = 0 to nt - 1
     rem we use mid$() to strip it out for a clean display
     print mid$(str$(tk), 2);
     if i < nt - 1 then print ",";
+
 next i
 print "]"
 
+finishinp:
+rem calculate circular shift targets (shift left)
+for i = 0 to nt - 2 : tg(i) = in(i + 1) : next i
+tg(nt - 1) = in(0)
 
-#lineskip 2000
+
+#lineskip 3000
 rem ***************************************************
-rem module 2000: positional encoding subroutine
+rem module 3000: positional encoding subroutine
 rem ***************************************************
 
 print "injecting positional encoding..."
@@ -98,9 +157,9 @@ next i
 print "vectors ready for the attention matrix."
 
 
-#lineskip 3000
+#lineskip 4000
 rem ***************************************************
-rem module 3000: attention (q, k, v multi)
+rem module 4000: attention (q, k, v multi)
 rem ***************************************************
 
 print "calculating q, k, v projections..."
@@ -149,9 +208,9 @@ next i
 print "projections complete. vectors stored."
 
 
-#lineskip 4000
+#lineskip 5000
 rem ***************************************************
-rem module 4000: output logic (attention map)
+rem module 5000: output logic (attention map)
 rem ***************************************************
 
 print "building attention matrix..."
@@ -191,14 +250,13 @@ next i
 
 print "inference complete. predictions locked."
 
-print "predictions: [";
+print "predictions:" : print "[";
 for i = 0 to nt - 1
-    print mid$(str$(op(i)), 2);
-    if i < nt - 1 then print ",";
+    print op(i) " ";
 next i
 print "]"
 
-end
+return
 
 #lineskip 9000
 rem ***************************************************
