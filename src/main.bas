@@ -27,8 +27,10 @@ rem establish memory pointers
 rem we need nt*nt weights for each matrix.
 wq = 49152 : rem $c000 - query weights start
 
+ms = 3 * nt * nt : rem total memory needed for all three weight matrices
+
 rem check if nt is too large for our 4k memory block ($c000-$cfff)
-if (wq + (3 * nt * nt)) > 53248 then print "error: nt too large for memory." : end
+if (wq + ms) > 53248 then print "error: nt too large for memory." : end
 
 wk = wq + nt * nt : rem key weights start
 wv = wk + nt * nt : rem value weights start
@@ -40,7 +42,7 @@ rem randomize weights (0 to 255)
 rem three matrices: query, key, value. each nt*nt weights.
 rem 127 will act as our zero-point when we peek them later
 rem storage : flat/row-major.
-for i = 0 to (3 * nt * nt) - 1
+for i = 0 to ms - 1
     wt = int(rnd(1) * 256)
     poke wq + i, wt
 next i
@@ -67,7 +69,7 @@ rem ***************************************************
 
 print "establishing link to wopr..."
 
-menu1:
+_menu_top:
 print "========================================"
 print "    b.a.s.i.c - t1: global command      "
 print "========================================"
@@ -82,44 +84,89 @@ rem get user command
 input "  command"; op
 
 rem user inference
-ui = 0 
+ui = 0
+rem training loops
+tn = 1
+
 rem route the launch codes!
 if op = 1 then ui = 1
+if op = 2 then input "  training epochs"; tn
 if op = 1 or op = 2 then gosub 2000
-if op = 5 then goto quit
-goto menu1
+if op = 3 then gosub _save_weights : goto _menu_top
+if op = 4 then gosub _load_weights : goto _menu_top
+if op = 5 then goto _quit
+goto _menu_top
 
-quit:
+_quit:
 print "terminating connection. goodbye."
 end
+
+_save_weights:
+rem ***************************************************
+rem save weights to 1541 disk drive
+rem ***************************************************
+print "spinning up drive 8..."
+rem open file #1, device 8, secondary address 1, "filename, sequential, write"
+open 1, 8, 1, "@0:basic-t1-data,s,w"
+
+rem write all 48 bytes from the $c000 block to the disk
+for i = 0 to ms - 1 
+    print#1, peek(wq + i)
+next i
+
+close 1
+print "weights saved to disk."
+return
+
+_load_weights:
+rem ***************************************************
+rem load weights from 1541 disk drive
+rem ***************************************************
+print "accessing drive 8..."
+rem open file #1, device 8, secondary address 0, "filename, sequential, read"
+open 1, 8, 0, "basic-t1-data,s,r"
+
+rem read all 48 bytes from disk directly into raw ram
+for i = 0 to ms - 1
+    input#1, wt
+    print wt;
+    poke wq + i, wt
+next i
+print 
+
+close 1
+print "weights loaded into memory."
+return
 
 #lineskip 2000
 rem ***************************************************
 rem module 2000: input tokens
 rem ***************************************************
 
-if ui = 0 then goto inpgen
+for tj = 1 to tn
 
-inptk:
+if ui = 0 then goto _input_generated_tokens
+
 print "entering inference mode..."
 rem user input tokens
 for i = 0 to nt - 1
     rem get user input for each token in the sequence
-    input "input token (0-99): "; tk
+    print "input token"; i; "(0-"; mv; ")";
+    input tk
     in(i) = tk
-    if tk < 0 or tk > mv then gosub badtk
+    if tk < 0 or tk > mv then gosub _bad_input_token
 next i
 
-goto finishinp
+goto _set_targets
 
-badtk:
+_bad_input_token:
 print "invalid token"
 i=i-1
 return
 
-#lineskip 2500
-inpgen:
+_input_generated_tokens:
 print "entering training mode..."
+print "epoch "; tj; " of "; tn
 print "generating training sequence:": print "[";
 
 rem generate a random 4-token sequence (digits 0-9)
@@ -136,7 +183,7 @@ for i = 0 to nt - 1
 next i
 print "]"
 
-finishinp:
+_set_targets:
 rem calculate circular shift targets (shift left)
 for i = 0 to nt - 2 : tg(i) = in(i + 1) : next i
 tg(nt - 1) = in(0)
@@ -250,11 +297,13 @@ next i
 
 print "inference complete. predictions locked."
 
-print "predictions:" : print "[";
+print "predictions: ["
 for i = 0 to nt - 1
-    print op(i) " ";
+    print op(i)
 next i
 print "]"
+
+next tj
 
 return
 
@@ -267,7 +316,7 @@ rem sm is our sum accumulator for the denominator
 sm = 0
 
 for j = 0 to nt - 1
-    rem apply the max-shift and calculate e^x safely!
+    rem apply the max-shift and calculate e**x safely!
     am(i,j) = exp(am(i,j) - mx)
     
     rem add to our running total
