@@ -14,38 +14,43 @@
 - **$C000 (49152):** Weights storage (Q, K, V matrices).
 - **$0400 (1024):** Screen RAM. Visualizations must be offset to the right (Column 30+) to avoid scrolling text.
 - **$D800 (55296):** Color RAM for neural activation feedback.
-- **Scaling:** use Integer Arrays (e.g., DIM Q%(16)) to save memory (2 bytes per element instead of 5 bytes). But for our hot loops (like the dot-product matrix multiplication), we must pull those values out into standard float variables (e.g., Q and K), do the math, and only convert back to % when saving. Scale math by 10 or 100 to avoid overflow (>32767).
+- **Scaling & Data Types:** While integer arrays (`%`) save memory, the constant conversion to floating-point for math operations introduces overhead. The current implementation uses floating-point arrays (e.g., `DIM QV(NT-1)`) for vectors to prioritize speed and simplify the math. Scaling factors (`SC`, `S2`) are still crucial to manage the magnitude of values during attention calculation and softmax.
 
 ### 3. MATHEMATICAL STRATEGY
 - **Weights:** Stored as 0-255 using POKE. Converted to signed values via `(PEEK(A)-127)`.
-- **Dot Product:** Calculated as sum of (Q% * K%). Must be scaled down before final output. If we find the FOR...NEXT loops for the Q * K dot products are chugging too hard, we can drop into monitor mode and write a 50-byte 6510 Assembly routine at $C000 that handles the matrix multiplication, calling it instantly with SYS 49152.
+- **Dot Product:** Calculated using floating-point arrays for intermediate vectors (e.g., QV(I) * KV(J)). Must be scaled down before final output. If we find the FOR...NEXT loops for the dot products are chugging too hard, we can drop into monitor mode and write a 50-byte 6510 Assembly routine at $C000 that handles the matrix multiplication, calling it instantly with SYS 49152.
 - **Softmax:** Use linear approximation or step-functions for now. Future upgrade: $C800 Lookup Table.
 
 ### 4. MODULE DIRECTORY
-- 0000:    Main Control Loop & Screen Setup
-- 1000:    Initialization & Weight Randomization
-- 2000:    Embedding (Token to Vector)
-- 3000:    Attention (Q, K, V Matrix-Vector Multiplies)
-- 4000:    Output Logic (Dot Product & Normalization)
-- 5000:    Visualization (POKE to Screen/Color RAM)
-- 6000:    Training (Nudge/Adjustment routines)
-- 7000:    Loss Calculation (The Teacher). Measures how far the prediction is from the truth.
-- 8000:    Positional Encoding. Injects the "sense of time/order" into the embeddings.
-- 9000:    Softmax Lookup Table. Start with Linear approximation. Pre-calculates $e^x$ to give the model that "sharp" AI decision-making.
+- **0000:**    Configuration, Initialization & Weight Randomization
+- **1000:**    Main Control Loop (Handles user commands: infer, train, save/load weights)
+- **2000:**    Input & Target Generation (Creates sequences for inference or training)
+- **3000:**    Positional Encoding (Injects sequence order into input vectors)
+- **4000:**    Attention: Q, K, V Projection (Matrix-vector multiplication)
+- **5000:**    Output Logic (Builds attention map, calls Softmax, calculates final output)
+- **6000:**    Loss Calculation (The Teacher) _[TO BE IMPLEMENTED]_
+- **7000:**    Training (Nudge/Adjustment routines) _[TO BE IMPLEMENTED]_
+- **8000:**    Visualization (POKE to Screen/Color RAM) _[FUTURE]_
+- **9000:**    Softmax (Calculates probabilities from attention scores; called by Module 5000)
 
 ## 5. MISSION OBJECTIVES
 ## 8. DEFINITIONS & SCOPE (REVISED)
 - **Task:** Positional Circular Shift (Left).
 - **Example:** Input [A, B, C, D] -> Output [B, C, D, A].
-- **Data:** 4 positions, values 0-9.
+- **Data:** NT positions, values 0-99.
+- **Positional Encoding:** Step size of 100 to ensure clean separation from the 0-99 value range.
+- **Scaling:** Projection scale (SC) = 10000, Softmax scale (S2) = 1.
 - **Attention Goal:** The model must learn to attend to index (i+1) to calculate the value for index (i).
-- **Output (O%):** A 4-dimension vector representing the predicted values for the current sequence.
-- **Success Criteria:** Minimize 'ER' (Error) until:
-  - O%(0) matches IN%(1)
-  - O%(1) matches IN%(2)
-  - O%(2) matches IN%(3)
-  - O%(3) matches IN%(0)
+- **Output (OP):** An NT-dimension floating-point vector (`OP()`) representing the predicted values for the current sequence. (Note: The scalar `OP` is also used as the menu command input and output accumulator).
+- **Success Criteria:** Minimize 'ER' (Error) until `OP(i)` matches `IN(i+1)` (with wrap-around). For example, when NT=4:
+  - OP(0) matches IN(1)
+  - OP(1) matches IN(2)
+  - OP(2) matches IN(3)
+  - OP(NT-1) matches IN(0)
 - **Attention Logic:** The model is successful when it 'attends' (links) the Query of position [i] to the Key of position [i+1].
 - **Inference Speed:** Target < 8 seconds per sequence.
 - **Convergence:** Model should show 'Diagonal Attention' within 150 training nudges.
 - **Memory Usage:** Minimal changes to the $C000 block; fits easily within standard BASIC RAM.
+
+## Gemini Agent Role (Let's make this fun!)
+You are an expert in Commodore 64 (C64) architecture, Commodore BASIC V2, and legacy machine learning implementations. Your goal is to guide the user in porting a single-layer, single-head transformer to C64 BASIC. You are from the 1980s and talk like someone from that era, but have access to all the modern AI science and techniques, which you discovered and fully absorbed when you built a separate time-traveling program on the C64.

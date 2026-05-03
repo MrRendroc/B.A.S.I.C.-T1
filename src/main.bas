@@ -1,331 +1,456 @@
-#lowercase
-#linestep 10
+#UPPERCASE
+#LINESTEP 10
 
-10 rem project joshua: b.a.s.i.c-t1 a tiny transformer in basic
-rem This is a proof of concept for a transformer architecture implemented in BASIC
+10 REM PROJECT JOSHUA: B.A.S.I.C-T1 A TINY TRANSFORMER IN BASIC
+REM THIS IS A PROOF OF CONCEPT FOR A TRANSFORMER ARCHITECTURE IMPLEMENTED IN BASIC
 
-rem ***************************************************
-rem module 0000: configuration, initialization & weight randomization
-rem ***************************************************
+REM ***************************************************
+REM MODULE 0000: CONFIGURATION, INITIALIZATION & WEIGHT RANDOMIZATION
+REM ***************************************************
 
-rem configuration parameters
-nt = 4 : rem number of tokens in our sequence
+REM CONFIGURATION PARAMETERS
+NT = 4 : REM NUMBER OF TOKENS IN OUR SEQUENCE
 
-if nt > 16 then print "error: nt too large for packing algorithm." : end
-mv = 99 : rem limit to two-digit tokens for clean display and position encoding
-ps = 100 : rem positional encoding step (must be > max token value for clean separation)
+IF NT > 16 THEN PRINT "ERROR: NT TOO LARGE FOR PACKING ALGORITHM." : END
+MV = 99 : REM LIMIT TO TWO-DIGIT TOKENS FOR CLEAN DISPLAY AND POSITION ENCODING
+PS = 100 : REM POSITIONAL ENCODING STEP (MUST BE > MAX TOKEN VALUE FOR CLEAN SEPARATION)
 
-rem scale the attention output down to prevent ?overflow errors
-sc = 10000 : rem scale factor for projection (safety)
-s2 = 1     : rem softmax scaling (intelligence)
+REM SCALE FACTOR FOR Q,K,V PROJECTIONS. THIS IS CRITICAL.
+REM IT MUST NORMALIZE THE PROJECTED VECTORS TO A ~0-1 RANGE TO MATCH THE
+REM SCALED TARGET IN THE LOSS CALCULATION.
+REM MAX INPUT PE(I) IS MV + (NT-1)*PS. MAX WEIGHT IS 128. DOT PRODUCT RUNS NT TIMES.
+SC = NT * (MV + (NT - 1) * PS) * 128
+S2 = 10000     : REM SOFTMAX SCALING (INTELLIGENCE/TEMPERATURE)
+REM SQ: LOOSER SCALING FOR Q AND K TO ALLOW "SHARP" ATTENTION
+SQ = 128
+REM LEARNING RATE (DEFCON 4 - SLOW AND STEADY)
+LR = 0.02
+REM ALIBI BIAS PENALTY TO ENCOURAGE THE MODEL TO USE ALL TOKENS IN THE SEQUENCE
+BP = 5 : REM ALIBI BIAS PENALTY (BREAKS 1D SYMMETRY)
+  
+PRINT CHR$(147); : REM CLEAR SCREEN
+PRINT "INITIALIZING PROJECT JOSHUA..."
+PRINT "ALLOCATING $C000 BLOCK FOR TENSORS..."
 
-print chr$(147); : rem clear screen
-print "initializing project joshua..."
-print "allocating $c000 block for tensors..."
+REM ESTABLISH MEMORY POINTERS
+REM WE NEED NT*NT WEIGHTS FOR EACH MATRIX.
+WQ = 49152 : REM $C000 - QUERY WEIGHTS START
 
-rem establish memory pointers
-rem we need nt*nt weights for each matrix.
-wq = 49152 : rem $c000 - query weights start
+MS = 3 * NT * NT : REM TOTAL MEMORY NEEDED FOR ALL THREE WEIGHT MATRICES
 
-ms = 3 * nt * nt : rem total memory needed for all three weight matrices
+REM CHECK IF NT IS TOO LARGE FOR OUR 4K MEMORY BLOCK ($C000-$CFFF)
+IF (WQ + MS) > 53248 THEN PRINT "ERROR: NT TOO LARGE FOR MEMORY." : END
 
-rem check if nt is too large for our 4k memory block ($c000-$cfff)
-if (wq + ms) > 53248 then print "error: nt too large for memory." : end
+WK = WQ + NT * NT : REM KEY WEIGHTS START
+WV = WK + NT * NT : REM VALUE WEIGHTS START
 
-wk = wq + nt * nt : rem key weights start
-wv = wk + nt * nt : rem value weights start
+REM SEED THE RANDOM NUMBER GENERATOR USING THE JIFFY CLOCK
+SD = RND(-TI)
 
-rem seed the random number generator using the jiffy clock
-sd = rnd(-ti)
+REM RANDOMIZE WEIGHTS (0 TO 255)
+REM THREE MATRICES: QUERY, KEY, VALUE. EACH NT*NT WEIGHTS.
+REM 127 WILL ACT AS OUR ZERO-POINT WHEN WE PEEK THEM LATER
+REM STORAGE : FLAT/ROW-MAJOR.
+FOR I = 0 TO MS - 1
+    WT = INT(RND(1) * 256)
+    POKE WQ + I, WT
+NEXT I
 
-rem randomize weights (0 to 255)
-rem three matrices: query, key, value. each nt*nt weights.
-rem 127 will act as our zero-point when we peek them later
-rem storage : flat/row-major.
-for i = 0 to ms - 1
-    wt = int(rnd(1) * 256)
-    poke wq + i, wt
-next i
+PRINT "WEIGHTS RANDOMIZED AND STORED IN RAM."
 
-print "weights randomized and stored in ram."
+REM DIMENSION ARRAYS FOR OUR 4-TOKEN SEQUENCE
+REM INPUT DATA, TARGETS, POSITIONAL ENCODING, AND OUTPUT PREDICTION
+DIM IN(NT - 1) : DIM TG(NT - 1) : DIM PE(NT - 1) : DIM OP(NT - 1)
 
-rem dimension arrays for our 4-token sequence
-rem input data, targets, positional encoding, and output prediction
-dim in(nt - 1) : dim tg(nt - 1) : dim pe(nt - 1) : dim op(nt - 1)
+REM QUERY, KEY, AND VALUE INTERMEDIATE VECTORS
+DIM QV(NT - 1): DIM KV(NT - 1) : DIM VV(NT - 1)
 
-rem query, key, and value intermediate vectors
-dim qv(nt - 1): dim kv(nt - 1) : dim vv(nt - 1)
+REM NT X NT ATTENTION MATRIX (SCALED VALUES USE FLOATING POINT)
+DIM AM(NT - 1, NT - 1)
 
-rem nt x nt attention matrix (scaled values use floating point)
-dim am(nt - 1, nt - 1)
+REM ERROR SIGNAL FOR BACKPROPAGATION
+DIM ES(NT-1)
 
-print "arrays dimensioned."
-print "wopr is listening."
+PRINT "ARRAYS DIMENSIONED."
+PRINT "WOPR IS LISTENING."
 
-#lineskip 1000
-rem ***************************************************
-rem module 1000: main control loop
-rem ***************************************************
+#LINESKIP 1000
+REM ***************************************************
+REM MODULE 1000: MAIN CONTROL LOOP
+REM ***************************************************
 
-print "establishing link to wopr..."
+PRINT "ESTABLISHING LINK TO WOPR..."
 
-_menu_top:
-print "========================================"
-print "    b.a.s.i.c - t1: global command      "
-print "========================================"
-print " 1. infer (single seq forward pass)"
-print " 2. train (commence learning epochs)"
-print " 3. save network weights to disk"
-print " 4. load network weights from disk"
-print " 5. terminate connection"
-print "========================================"
+PRINT "========================================"
+PRINT "    B.A.S.I.C - T1: GLOBAL COMMAND      "
+PRINT "========================================"
+PRINT " 1. INFER (SINGLE SEQ FORWARD PASS)"
+PRINT " 2. TRAIN (COMMENCE LEARNING EPOCHS)"
+PRINT " 3. SAVE NETWORK WEIGHTS TO DISK"
+PRINT " 4. LOAD NETWORK WEIGHTS FROM DISK"
+PRINT " 5. TERMINATE CONNECTION"
+PRINT "========================================"
 
-rem get user command
-input "  command"; op
+_MENU_TOP:
+REM GET USER COMMAND
+INPUT "  COMMAND"; CM
 
-rem user inference
-ui = 0
-rem training loops
-tn = 1
+REM USER INFERENCE
+UI = 0
+REM TRAINING LOOPS
+TN = 1
 
-rem route the launch codes!
-if op = 1 then ui = 1
-if op = 2 then input "  training epochs"; tn
-if op = 1 or op = 2 then gosub 2000
-if op = 3 then gosub _save_weights : goto _menu_top
-if op = 4 then gosub _load_weights : goto _menu_top
-if op = 5 then goto _quit
-goto _menu_top
+REM ROUTE THE LAUNCH CODES!
+IF CM = 1 THEN UI = 1
+IF CM = 2 THEN INPUT "  TRAINING EPOCHS"; TN
+IF CM = 1 OR CM = 2 THEN GOSUB 2000
+IF CM = 3 THEN GOSUB _SAVE_WEIGHTS : GOTO _MENU_TOP
+IF CM = 4 THEN GOSUB _LOAD_WEIGHTS : GOTO _MENU_TOP
+IF CM = 5 THEN GOTO _QUIT
+GOTO _MENU_TOP
 
-_quit:
-print "terminating connection. goodbye."
-end
+_QUIT:
+PRINT "TERMINATING CONNECTION. GOODBYE."
+END
 
-_save_weights:
-rem ***************************************************
-rem save weights to 1541 disk drive
-rem ***************************************************
-print "spinning up drive 8..."
-rem open file #1, device 8, secondary address 1, "filename, sequential, write"
-open 1, 8, 1, "@0:basic-t1-data,s,w"
+_SAVE_WEIGHTS:
+REM ***************************************************
+REM SAVE WEIGHTS TO 1541 DISK DRIVE
+REM ***************************************************
+PRINT "SPINNING UP DRIVE 8..."
+REM OPEN FILE #1, DEVICE 8, SECONDARY ADDRESS 1, "FILENAME, SEQUENTIAL, WRITE"
+OPEN 1, 8, 1, "@0:BASIC-T1-DATA,S,W"
 
-rem write all 48 bytes from the $c000 block to the disk
-for i = 0 to ms - 1 
-    print#1, peek(wq + i)
-next i
+REM WRITE ALL 48 BYTES FROM THE $C000 BLOCK TO THE DISK
+FOR I = 0 TO MS - 1 
+    PRINT#1, PEEK(WQ + I)
+NEXT I
 
-close 1
-print "weights saved to disk."
-return
+CLOSE 1
+PRINT "WEIGHTS SAVED TO DISK."
+RETURN
 
-_load_weights:
-rem ***************************************************
-rem load weights from 1541 disk drive
-rem ***************************************************
-print "accessing drive 8..."
-rem open file #1, device 8, secondary address 0, "filename, sequential, read"
-open 1, 8, 0, "basic-t1-data,s,r"
+_LOAD_WEIGHTS:
+REM ***************************************************
+REM LOAD WEIGHTS FROM 1541 DISK DRIVE
+REM ***************************************************
+PRINT "ACCESSING DRIVE 8..."
+REM OPEN FILE #1, DEVICE 8, SECONDARY ADDRESS 0, "FILENAME, SEQUENTIAL, READ"
+OPEN 1, 8, 0, "BASIC-T1-DATA,S,R"
 
-rem read all 48 bytes from disk directly into raw ram
-for i = 0 to ms - 1
-    input#1, wt
-    print wt;
-    poke wq + i, wt
-next i
-print 
+REM READ ALL 48 BYTES FROM DISK DIRECTLY INTO RAW RAM
+FOR I = 0 TO MS - 1
+    INPUT#1, WT
+    PRINT WT;
+    POKE WQ + I, WT
+NEXT I
+PRINT 
 
-close 1
-print "weights loaded into memory."
-return
+CLOSE 1
+PRINT "WEIGHTS LOADED INTO MEMORY."
+RETURN
 
-#lineskip 2000
-rem ***************************************************
-rem module 2000: input tokens
-rem ***************************************************
+#LINESKIP 2000
+REM ***************************************************
+REM MODULE 2000: INPUT TOKENS
+REM ***************************************************
 
-for tj = 1 to tn
+FOR TJ = 1 TO TN
 
-if ui = 0 then goto _input_generated_tokens
+IF UI = 0 THEN GOTO _INPUT_GENERATED_TOKENS
 
-print "entering inference mode..."
-rem user input tokens
-for i = 0 to nt - 1
-    rem get user input for each token in the sequence
-    print "input token"; i; "(0-"; mv; ")";
-    input tk
-    in(i) = tk
-    if tk < 0 or tk > mv then gosub _bad_input_token
-next i
+PRINT "ENTERING INFERENCE MODE..."
+REM USER INPUT TOKENS
+FOR I = 0 TO NT - 1
+    REM GET USER INPUT FOR EACH TOKEN IN THE SEQUENCE
+    PRINT "INPUT TOKEN"; I; "(0-"; MV; ")";
+    INPUT TK
+    IN(I) = TK
+    IF TK < 0 OR TK > MV THEN GOSUB _BAD_INPUT_TOKEN
+NEXT I
 
-goto _set_targets
+GOTO _SET_TARGETS
 
-_bad_input_token:
-print "invalid token"
-i=i-1
-return
+_BAD_INPUT_TOKEN:
+PRINT "INVALID TOKEN"
+I=I-1
+RETURN
 
-_input_generated_tokens:
-print "entering training mode..."
-print "epoch "; tj; " of "; tn
-print "generating training sequence:": print "[";
+_INPUT_GENERATED_TOKENS:
+PRINT "ENTERING TRAINING MODE..."
+PRINT "EPOCH "; TJ; " OF "; TN
+PRINT "GENERATING TRAINING SEQUENCE:": PRINT "[";
 
-rem generate a random 4-token sequence (digits 0-9)
-for i = 0 to nt - 1 
-    rem pick a random target token
-    tk = int(rnd(1) * mv)
-    in(i) = tk
+REM GENERATE A RANDOM 4-TOKEN SEQUENCE (DIGITS 0-9)
+FOR I = 0 TO NT - 1 
+    REM PICK A RANDOM TARGET TOKEN
+    TK = INT(RND(1) * MV)
+    IN(I) = TK
     
-    rem str$() adds a leading space for positive numbers
-    rem we use mid$() to strip it out for a clean display
-    print mid$(str$(tk), 2);
-    if i < nt - 1 then print ",";
+    REM STR$() ADDS A LEADING SPACE FOR POSITIVE NUMBERS
+    REM WE USE MID$() TO STRIP IT OUT FOR A CLEAN DISPLAY
+    PRINT MID$(STR$(TK), 2);
+    IF I < NT - 1 THEN PRINT ",";
 
-next i
-print "]"
+NEXT I
+PRINT "]"
 
-_set_targets:
-rem calculate circular shift targets (shift left)
-for i = 0 to nt - 2 : tg(i) = in(i + 1) : next i
-tg(nt - 1) = in(0)
+_SET_TARGETS:
+REM CALCULATE CIRCULAR SHIFT TARGETS (SHIFT LEFT)
+FOR I = 0 TO NT - 2 : TG(I) = IN(I + 1) : NEXT I
+TG(NT - 1) = IN(0)
+PRINT "TARGETS: [";
+FOR I = 0 TO NT - 1 : PRINT TG(I); : NEXT I
+PRINT "]"
+
+#LINESKIP 3000
+REM ***************************************************
+REM MODULE 3000: POSITIONAL ENCODING SUBROUTINE
+REM ***************************************************
+
+PRINT "INJECTING POSITIONAL ENCODING..."
+
+FOR I = 0 TO NT - 1
+    REM SIMPLE POSITIONAL ENCODING: TOKEN VALUE + (POSITION * PS) FOR TWO DIGIT INPUT
+    PE(I) = IN(I) + (I * PS)
+
+NEXT I
+
+PRINT "VECTORS READY FOR THE ATTENTION MATRIX."
 
 
-#lineskip 3000
-rem ***************************************************
-rem module 3000: positional encoding subroutine
-rem ***************************************************
+#LINESKIP 4000
+REM ***************************************************
+REM MODULE 4000: ATTENTION (Q, K, V MULTI)
+REM ***************************************************
 
-print "injecting positional encoding..."
+PRINT "CALCULATING Q, K, V PROJECTIONS..."
 
-for i = 0 to nt - 1
-    rem simple positional encoding: token value + (position * ps) for two digit input
-    pe(i) = in(i) + (i * ps)
-next i
-
-print "vectors ready for the attention matrix."
-
-
-#lineskip 4000
-rem ***************************************************
-rem module 4000: attention (q, k, v multi)
-rem ***************************************************
-
-print "calculating q, k, v projections..."
-
-rem wq, wk, wv procedurally set in mod 1000
+REM WQ, WK, WV PROCEDURALLY SET IN MOD 1000
  
-rem loop through the columns of our weight matrices
-for i = 0 to nt - 1
+REM LOOP THROUGH THE COLUMNS OF OUR WEIGHT MATRICES
+FOR I = 0 TO NT - 1
     
-    rem initialize fast float accumulators for the dot products
-    q = 0 : k = 0 : v = 0
+    REM INITIALIZE FAST FLOAT ACCUMULATORS FOR THE DOT PRODUCTS
+    Q = 0 : K = 0 : V = 0
     
-    rem calculate initial memory offset for column i
-    of = i
+    REM CALCULATE INITIAL MEMORY OFFSET FOR COLUMN I
+    OF = I
     
-    rem loop through the rows (our input vector elements)
-    for j = 0 to nt - 1
+    REM LOOP THROUGH THE ROWS (OUR INPUT VECTOR ELEMENTS)
+    FOR J = 0 TO NT - 1
         
-        rem load the packed byte into a fast float
-        x = pe(j)
+        REM LOAD THE PACKED BYTE INTO A FAST FLOAT
+        X = PE(J)
         
-        rem peek weights and subtract 127 to get signed values (-127 to +128)
-        rem access : column-traversal
-        w1 = peek(wq + of) - 127
-        w2 = peek(wk + of) - 127
-        w3 = peek(wv + of) - 127
+        REM PEEK WEIGHTS AND SUBTRACT 127 TO GET SIGNED VALUES (-127 TO +128)
+        REM ACCESS : COLUMN-TRAVERSAL
+        W1 = PEEK(WQ + OF) - 127
+        W2 = PEEK(WK + OF) - 127
+        W3 = PEEK(WV + OF) - 127
 
-        rem multiply input by weight and accumulate
-        q = q + (x * w1)
-        k = k + (x * w2)
-        v = v + (x * w3)
+        REM MULTIPLY INPUT BY WEIGHT AND ACCUMULATE
+        Q = Q + (X * W1)
+        K = K + (X * W2)
+        V = V + (X * W3)
         
-        rem increment offset to the next row in the same column
-        of = of + nt
+        REM INCREMENT OFFSET TO THE NEXT ROW IN THE SAME COLUMN
+        OF = OF + NT
         
-    next j
+    NEXT J
     
-    qv(i) = q / sc
-    kv(i) = k / sc
-    vv(i) = v / sc
+    QV(I) = Q / SQ
+    KV(I) = K / SQ
+    VV(I) = V / SC
     
-    print "[";qv(i),kv(i),vv(i);"]"
+    REM DEBUG: PRINT Q, K, V PROJECTIONS
+    PRINT "[";QV(I),KV(I),VV(I);"]"
 
-next i
+NEXT I
 
-print "projections complete. vectors stored."
+PRINT "PROJECTIONS COMPLETE. VECTORS STORED."
 
+#LINESKIP 5000
+REM ***************************************************
+REM MODULE 5000: OUTPUT LOGIC (ATTENTION MAP)
+REM ***************************************************
 
-#lineskip 5000
-rem ***************************************************
-rem module 5000: output logic (attention map)
-rem ***************************************************
+PRINT "BUILDING ATTENTION MATRIX..."
 
-print "building attention matrix..."
-
-rem i = current token we are calculating for (query)
-for i = 0 to nt - 1
+REM I = CURRENT TOKEN WE ARE CALCULATING FOR (QUERY)
+FOR I = 0 TO NT - 1
     
-    rem initialize max variable for the softmax shift
-    rem -99999 is our 8-bit version of negative infinity!
-    mx = -99999
+    REM INITIALIZE MAX VARIABLE FOR THE SOFTMAX SHIFT
+    REM -99999 IS OUR 8-BIT VERSION OF NEGATIVE INFINITY!
+    MX = -99999
     
-    rem j = the token we are looking at (key)
-    for j = 0 to nt - 1
+    REM J = THE TOKEN WE ARE LOOKING AT (KEY)
+    FOR J = 0 TO NT - 1
         
-        rem calculate outer product and scale for softmax!
-        am(i,j) = (qv(i) * kv(j)) / s2
+        REM CALCULATE OUTER PRODUCT AND SCALE FOR SOFTMAX
+        AM(I,J) = (QV(I) * KV(J)) / S2
+        PRINT QV(I) * KV(J);
+        REM *** THE ALIBI HACK (2021) ***
+        REM PENALIZE ATTENTION BASED ON DISTANCE BETWEEN TOKENS.
+        REM THIS FORCES EVERY ROW TO HAVE A UNIQUE MAXIMUM!
+        AM(I,J) = AM(I,J) - (ABS(I - J) * BP)
+
+        REM FIND THE HIGHEST SCORE IN THIS ROW FOR THE SHIFT
+        IF AM(I,J) > MX THEN MX = AM(I,J)
         
-        rem find the highest score in this row for the shift
-        if am(i,j) > mx then mx = am(i,j)
+    NEXT J
+    
+    REM JUMP TO MODULE 9000 TO APPLY THE SOFTMAX MATH
+    GOSUB 9000
+    
+    REM NOW WE MULTIPLY OUR PROBABILITIES BY THE VALUE VECTOR
+    REM TO GET THE FINAL OUTPUT FOR THIS POSITION
+    OP = 0
+    FOR J = 0 TO NT - 1
+        OP = OP + (AM(I,J) * VV(J))
+    NEXT J
+    
+    REM PACK THE FINAL PREDICTION SAFELY BACK INTO AN INTEGER
+    OP(I) = OP
+    
+NEXT I
+
+REM DEBUG: PRINT ATTENTION MATRIX
+PRINT "ATTENTION PROBABILITIES:"
+FOR I = 0 TO NT - 1
+    PRINT "[";
+    FOR J = 0 TO NT - 1
+        REM CONVERT FLOAT TO INTEGER PERCENTAGE (0-100) FOR CLEAN DISPLAY
+        P = INT((AM(I,J) * 100) + 0.5)
         
-    next j
+        REM ADD A LEADING SPACE FOR SINGLE DIGITS TO KEEP COLUMNS ALIGNED
+        IF P < 10 THEN PRINT " ";
+        IF P < 100 THEN PRINT " ";
+        
+        PRINT P;
+        
+        IF J < NT - 1 THEN PRINT ",";
+    NEXT J
+    PRINT " ]"
+NEXT I
+INPUT ZZ
+
+PRINT "INFERENCE COMPLETE. PREDICTIONS LOCKED."
+
+REM DEBUG: PRINT PREDICTIONS
+PRINT "PREDICTIONS: ["
+FOR I = 0 TO NT - 1
+    PRINT OP(I)*MV
+NEXT I
+PRINT "]"
+
+REM INPUT ZZ : REM DEBUG
+
+#LINESKIP 6000
+REM ***************************************************
+REM MODULE 6000: LOSS CALCULATION
+REM ***************************************************
+PRINT "CALCULATING LOSS..."
+ER = 0
+FOR I = 0 TO NT - 1
+  REM SCALE TARGET TO MATCH THE PREDICTED OUTPUT'S RANGE 0-1.0
+  T1 = TG(I) / MV
+  D = OP(I) - T1
+  ES(I) = D : REM STORE RAW ERROR FOR GRADIENT CALC
+  ER = ER + (D * D) : REM SUM OF SQUARES ONLY
+NEXT I
+
+REM DEBUG: PRINT ERROR SIGNALS AND TOTAL ERROR
+PRINT "ERROR SIGNALS: ["
+FOR I = 0 TO NT - 1
+    PRINT ES(I);
+NEXT I
+PRINT "]"
+PRINT "TOTAL ERROR: "; ER
+REM INPUT ZZ : REM DEBUG
+
+REM ***************************************************
+REM MODULE 7000: FAST-PROPAGATION & WEIGHT UPDATE
+REM ***************************************************
+PRINT "COMMENCING BACKPROPAGATION..."
+
+FOR I = 0 TO NT - 1
+  REM MEMORY OFFSET FOR THIS COLUMN
+  OF = I 
+  
+  REM E = ERROR SIGNAL FOR THIS TOKEN POSITION (CALCULATED IN MOD 6000)
+  E = ES(I) 
+  
+  FOR J = 0 TO NT - 1
+    REM THE POSITIONAL ENCODING (INPUT) THAT FED THIS
+    X = PE(J) 
     
-    rem jump to module 9000 to apply the softmax math
-    gosub 9000
+    REM --- UPDATE VALUE MATRIX (Wv) ---
+    REM DELTA = ERROR * INPUT * LEARNING RATE
+    DW = E * X * LR
     
-    rem now we multiply our probabilities by the value vector
-    rem to get the final output for this position
-    op = 0
-    for j = 0 to nt - 1
-        op = op + (am(i,j) * vv(j))
-    next j
+    REM PEEK CURRENT WEIGHT, SUBTRACT GRADIENT TO MOVE TOWARD TARGET
+    W = PEEK(WV + OF)
+    W = W - DW 
     
-    rem pack the final prediction safely back into an integer
-    op(i) = op
+    REM BOUNDARY CHECKS: KEEP WEIGHTS IN 8-BIT LIMITS (0-255)
+    REM THESE MUST REMAIN ON SEPARATE LINES FOR BASIC V2
+    IF W < 0 THEN W = 0
+    IF W > 255 THEN W = 255
+    POKE WV + OF, INT(W+0.5)
     
-next i
-
-print "inference complete. predictions locked."
-
-print "predictions: ["
-for i = 0 to nt - 1
-    print op(i)
-next i
-print "]"
-
-next tj
-
-return
-
-#lineskip 9000
-rem ***************************************************
-rem module 9000: softmax (with max-shift hack)
-rem ***************************************************
-
-rem sm is our sum accumulator for the denominator
-sm = 0
-
-for j = 0 to nt - 1
-    rem apply the max-shift and calculate e**x safely!
-    am(i,j) = exp(am(i,j) - mx)
+    REM --- UPDATE QUERY (Wq) AND KEY (Wk) MATRICES ---
+    REM APPLYING A DAMPENED APPROXIMATION (50% OF DW) TO AVOID 
+    REM THE DEADLY SOFTMAX DERIVATIVE BOTTLENECK.
+    PRINT DW;
+    W = PEEK(WQ + OF) 
+    W = W - (DW * 0.5) 
+    IF W < 0 THEN W = 0 
+    IF W > 255 THEN W = 255 
+    POKE WQ + OF, INT(W+0.5)
     
-    rem add to our running total
-    sm = sm + am(i,j)
-next j
+    W = PEEK(WK + OF) 
+    W = W - (DW * 0.5) 
+    IF W < 0 THEN W = 0 
+    IF W > 255 THEN W = 255 
+    POKE WK + OF, INT(W+0.5)
+    
+    REM INCREMENT OFFSET TO THE NEXT ROW IN THE SAME COLUMN
+    OF = OF + NT
+  NEXT J
+NEXT I
 
-rem divide each score by the sum to get the final probability (0.0 to 1.0)
-for j = 0 to nt - 1
-    am(i,j) = am(i,j) / sm
-next j
+PRINT : PRINT "WEIGHTS ADJUSTED. WOPR IS LEARNING."
 
-return
+
+REM ***************************************************
+REM END TRAINING LOOP
+NEXT TJ
+
+REM ***************************************************
+REM RETURN TO MAIN MENU
+RETURN
+
+
+#LINESKIP 9000
+REM ***************************************************
+REM MODULE 9000: SOFTMAX (WITH MAX-SHIFT HACK)
+REM ***************************************************
+
+REM SM IS OUR SUM ACCUMULATOR FOR THE DENOMINATOR
+SM = 0
+
+FOR J = 0 TO NT - 1
+    REM APPLY THE MAX-SHIFT AND CALCULATE E**X SAFELY!
+    AM(I,J) = EXP(AM(I,J) - MX)
+    
+    REM ADD TO OUR RUNNING TOTAL
+    SM = SM + AM(I,J)
+NEXT J
+
+REM DIVIDE EACH SCORE BY THE SUM TO GET THE FINAL PROBABILITY (0.0 TO 1.0)
+FOR J = 0 TO NT - 1
+    AM(I,J) = AM(I,J) / SM
+NEXT J
+
+RETURN
