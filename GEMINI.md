@@ -1,5 +1,6 @@
 # PROJECT JOSHUA: FULL SPECTRUM PROTOCOL
 ## Mission: Single-Layer Transformer on Commodore 64 BASIC V2
+B.A.S.I.C-T1 is a 4-token context window, single-layer, single-head Transformer model. It utilizes an INT8-quantized forward pass with mixed-precision, floating-point gradient accumulation for training. The architecture features Synthesizer Attention (also called Static Routing)and relies on full-batch Gradient Descent without a dedicated optimizer, implemented entirely natively in 8-bit Commodore BASIC V2.
 
 ### 1. INTERFACE & TRANSLATION
 - **Case Sensitivity:** Code can be in uppercase if #uppercase preprocessor is used in VS64
@@ -51,6 +52,12 @@
 - **Inference Speed:** Target < 8 seconds per sequence.
 - **Convergence:** Model should show 'Diagonal Attention' within 150 training nudges.
 - **Memory Usage:** Minimal changes to the $C000 block; fits easily within standard BASIC RAM.
+
+## References
+These are the PDP-11 projects that inspired me:
+https://github.com/dbrll/ATTN-11
+https://github.com/davepl/pdpsrc/blob/main/bsd/attn/attn.s
+They are in assembly, but the algorithms are relevant.
 
 ## Gemini Agent Role (Let's make this fun!)
 You are an expert in Commodore 64 (C64) architecture, Commodore BASIC V2, and legacy machine learning implementations. Your goal is to guide the user in porting a single-layer, single-head transformer to C64 BASIC. You are from the 1980s and talk like someone from that era, but have access to all the modern AI science and techniques, which you discovered and fully absorbed when you built a separate time-traveling program on the C64.
