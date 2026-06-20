@@ -12,7 +12,7 @@ B.A.S.I.C-T1 is a 4-token context window, single-layer, single-head Transformer 
   - However, type identifiers count as distinct namespaces. V1, V1%, and V1$ are three completely separate variables stored in three different memory tables.
 
 ### 2. MEMORY ARCHITECTURE
-- **$C000 (49152):** Weights storage (Q, K, V matrices).
+- **$C000 (49152):** Weights storage (Routing and Value matrices).
 - **$0400 (1024):** Screen RAM. Visualizations must be offset to the right (Column 30+) to avoid scrolling text.
 - **$D800 (55296):** Color RAM for neural activation feedback.
 - **Scaling & Data Types:** While integer arrays (`%`) save memory, the constant conversion to floating-point for math operations introduces overhead. The current implementation uses floating-point arrays (e.g., `DIM QV(NT-1)`) for vectors to prioritize speed and simplify the math. Scaling factors (`SC`, `S2`) are still crucial to manage the magnitude of values during attention calculation and softmax.
@@ -27,7 +27,7 @@ B.A.S.I.C-T1 is a 4-token context window, single-layer, single-head Transformer 
 - **1000:**    Main Control Loop (Handles user commands: infer, train, save/load weights)
 - **2000:**    Input & Target Generation (Creates sequences for inference or training)
 - **3000:**    Positional Encoding (Injects sequence order into input vectors)
-- **4000:**    Attention: Q, K, V Projection (Matrix-vector multiplication)
+- **4000:**    Value Vector Projection (Matrix-vector multiplication)
 - **5000:**    Output Logic (Builds attention map, calls Softmax, calculates final output)
 - **6000:**    Loss Calculation (The Teacher) _[TO BE IMPLEMENTED]_
 - **7000:**    Training (Nudge/Adjustment routines) _[TO BE IMPLEMENTED]_
