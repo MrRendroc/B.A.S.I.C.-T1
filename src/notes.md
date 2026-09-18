@@ -133,7 +133,7 @@ By exploiting **Quadrant blocks (4×4 sub-pixels)**, **Checkerboard dithering**,
 | **1** | **~6%** | Tiny center / baseline dot | `"."` | `46` |
 | **2** | **~15%** | Colon / small cluster | `":"` | `58` |
 | **3** | **25%** | 1-Quadrant block (4×4 px) | `CHR$(108)` (Lower-left block) | `108` |
-| **4** | **50%** | Fine Checkerboard dither | `CHR$(102)` (50% halftone mesh) | `114` |
+| **4** | **50%** | Fine Checkerboard dither | `CHR$(102)` (50% halftone mesh) | `102` |
 | **5** | **50%** | Half solid block | `CHR$(97)` (Left half solid) | `97` |
 | **6** | **75%** | 3-Quadrant block (inverse of L1) | Reverse `CHR$(108)` | `236` (`108 + 128`) |
 | **7** | **~90%** | Solid block with dot missing | Reverse `":"` or `"."` | `186` (`58 + 128`) |
@@ -154,7 +154,7 @@ Or via direct **Screen RAM POKEs** (zero string overhead):
 REM READ TABLE FROM DATA:
 DIM SH(7)
 FOR I = 0 TO 7 : READ SH(I) : NEXT I
-DATA 32, 46, 58, 108, 114, 97, 236, 160
+DATA 32, 46, 58, 108, 102, 97, 236, 160
 
 REM POKE DIRECTLY INTO SCREEN MEMORY:
 LV = INT(PEEK(WV + I) / 32)
@@ -207,3 +207,207 @@ Even with just 8 physical block characters, if you cycle the text color across t
 * **Max Saturation (`255`):** Flashing White (`1`) + Solid Block `CHR$(160)`
 
 Because the eye perceives both **glyph volume** and **color brightness**, this creates a pseudo-analog CRT phosphor meter that makes watching gradient backpropagation look like an arcade dream!
+
+---
+
+## 5-Matrix Master Dashboard Layout (Rows 4–8)
+Columns 11 through 39 on rows 4–8 are available black space. All 5 matrices can be lined up side-by-side with a 3-character spacer (7-column stride):
+
+* **Cols 1–4:** **`WR`** (Routing Weights) $\rightarrow$ Base address `M1 = 1024 + 40 * 5 + 1`
+* **Cols 8–11:** **`WV`** (Value Weights) $\rightarrow$ Base address `M2 = M1 + 7`
+* **Cols 15–18:** **`AM`** (Attention Map) $\rightarrow$ Base address `M3 = M1 + 14`
+* **Cols 22–25:** **`DW`** (Routing Gradients) $\rightarrow$ Base address `M4 = M1 + 21`
+* **Cols 29–32:** **`DV`** (Value Gradients) $\rightarrow$ Base address `M5 = M1 + 28`
+
+Header on Row 4:
+```text
+  WR     WV     AM     DW     DV
+```
+
+---
+
+## Gradient Matrices (`DW`, `DV`) vs. Weight Matrices (`WR`, `WV`)
+
+### Design Philosophy:
+* **Weights (`WR`, `WV`):** Represent **persistent state / memory** (cool tones: grey, light blue, white).
+* **Gradients (`DW`, `DV`):** Represent **kinetic torque / error force**. They should blaze with dynamic activity during early epochs and **cool down to dark dormant silence as loss approaches zero**.
+
+### The "Kinetic Flame" Palette (Recommended):
+Map the absolute magnitude of the gradient ($|DW|$ or $|DV|$, clamped $0\dots15$) to warm thermal fire colors and kinetic density glyphs:
+
+| Gradient Magnitude $\|D\|$ | C64 Color | Glyphs (Screen Code) | Meaning |
+| :---: | :--- | :--- | :--- |
+| **$0.0 - 0.5$** | **Dark Grey (`11`)** | Empty space `32` or dot `.` (`46`) | **Dormant / Converged** (Zero Force) |
+| **$0.6 - 2.0$** | **Brown (`9`)** | Plus `+` (`43`) | Fine-tuning nudge |
+| **$2.1 - 5.0$** | **Orange (`8`)** | Asterisk `*` (`42`) | Active gradient flow |
+| **$5.1 - 10.0$** | **Yellow (`7`)** | Checkerboard mesh `CHR$(102)` (`114`) | Heavy correction force |
+| **$10.1 - 15.0$** | **Red (`2`)** | Solid block `CHR$(160)` (`160`) | **Max Torque / Gradient Clipping wall** |
+
+**Visual Diagnostic Effect:** When training starts, `DW` and `DV` flare up in orange, yellow, and red. As error drops to zero, the entire gradient matrix goes quiet, dark grey, and still.
+
+### Proposed Code Implementation (`_DRAW_GRAD`):
+1. In **Module 0000**, define the 16-level glyph table `GM` and color palette table `GH`:
+   ```basic
+   REM GRADIENT GLYPH AND COLOR LOOKUP TABLES (0 TO 15)
+   DIM GM(15)
+   FOR K = 0 TO 15 : READ GM(K) : NEXT K
+   DATA 100, 64, 118, 88, 81, 114, 108, 98, 97, 109, 102, 127, 236, 225, 228, 160
+
+   DIM GH(15)
+   FOR K = 0 TO 15 : READ GH(K) : NEXT K
+   DATA 11, 11, 11, 9, 9, 9, 2, 2, 8, 8, 8, 7, 7, 15, 15, 3
+   ```
+
+2. In **Module 8000**, add optimized `_DRAW_GRAD`:
+   ```basic
+   _DRAW_GRAD:
+   P = SA + I * 40 + J
+   REM GRADIENT DISPLAY USING PETSCII GLYPHS AND COLORS (0 TO 15)
+   K = INT(ABS(GR)) : IF K > 15 THEN K = 15
+   POKE P, GM(K)
+   POKE P + CA, GH(K)
+   RETURN
+   ```
+Those 3 rows (Rows 9, 10, and 11, sitting right between the $4 \times 4$ matrices and Zone 3 at Row 12) are prime real estate on the VIC-II canvas! 
+
+Here are the four coolest, high-diagnostic ways to turn those gap lines into pure NORAD/WOPR eye candy:
+
+---
+
+### Option 1: Direct Column Alignment (The 1D Vector Ribbons)
+Since your matrices are each 4 columns wide separated by 2-space gaps (columns 1–4, 7–10, 13–16, 19–22, 25–28), you can put **aligned 4-character vector readouts directly underneath their respective matrices**:
+
+```
+Row  4:   WR    DW    WV    DV    AM
+Rows 5-8: [4x4] [4x4] [4x4] [4x4] [4x4]
+Row  9:  ----  ----  ----  ----  ----   (PETSCII thin divider: CHR$(100))
+Row 10:  SAT:  MAX:   IN:   EV:  CONF:  (Label row)
+Row 11:  0/16  4.2   [VV]  -.12  94%    (Live metric)
+```
+* **Under `WR`:** **`SAT`** (Count of saturated dead weights pegged at 0 or 255).
+* **Under `DW`:** **`MDW`** (Peak absolute routing nudge: `MAX(ABS(DW))`)—shows instantly if routing is learning or frozen.
+* **Under `WV`:** **`VV`** (Value projection ribbon or raw input token magnitudes).
+* **Under `DV`:** **`EV`** (The Routed Error magnitude from Module 7000 line 470)—tells you which column is taking the blame.
+* **Under `AM`:** **`CONF`** (Max attention weight or Softmax entropy—tells you how sharp the attention focus is).
+
+---
+
+### Option 2: The CRT "Oscilloscope" Loss Sparkline (Pure 80s Gold!)
+Use rows 9–11 to plot a continuous **horizontal mini-history graph of Loss across the last 30 epochs** using PETSCII sub-pixel horizontal bars:
+* Using screen codes `100` (bottom 1/8th line), `64` (center line), `98` (bottom half), and `160` (full block), you can create an authentic running oscilloscope / EKG line across columns 1–36.
+* Watching that jagged red/orange phosphor trace curve downwards into a flat green line as WOPR learns is peak vintage aesthetic.
+
+---
+
+### Option 3: Attention Alignment / "Lock" Target Bar
+Since the mission objective is **Circular Left Shift** (Position $i$ must attend to Key $i+1$):
+* **Row 9:** A thin PETSCII divider bar (`LL$`).
+* **Row 10:** An **Attention Tracking Ribbon**:
+  ```
+  ATTN LOCK: [ 0->1:■  1->2:■  2->3:■  3->0:■ ]
+  ```
+* Each token gets an indicator light:
+  * Dim Grey `.` when it's looking at the wrong index.
+  * Flashing Yellow `*` when it's close.
+  * Solid Light Green `■` when $\text{AM}(i, i+1) > 0.50$ (target acquired!).
+* When all 4 show Green, the operator knows the network has achieved **Diagonal Attention Convergence** without having to eyeball the raw matrix numbers!
+
+---
+
+### Option 4: Gradient Activity Meter (Nudge Speedometer)
+A 2-line dual VU-meter comparing Routing Learning vs. Value Learning:
+```
+Row  9:  ---- PETSCII HORIZONTAL DIVIDER ----
+Row 10:  DW NUDGE: [▒▒▒▒▒▒▒▒▒▒...........]  MAX: 4.8
+Row 11:  DV NUDGE: [▒▒▒▒.................]  MAX: 1.2
+```
+* Built with 20-column horizontal progress bars (just like your epoch bar in Zone 1).
+* Instantly tells you if one matrix is learning 10× faster than the other, or if learning has ground to a halt.
+
+---
+
+Spot on, Commander! That screenshot reveals the smoking gun: **all 16 cells of DV are pinned at Level 0 (Screen Code `100`, Color `13` Light Green)**.
+
+---
+
+### Why DV Collapsed into Solid Green Lines
+
+Look at how `DV` is computed in [main.bas](file:///d:/source/repos/BASIC-T1/src/main.bas#L484):
+```basic
+DV = (E * X2 / SV) * LR
+```
+* In Module 0000, `SV = MV * 64 = 6336`, while `LR = 1000`.
+* When routed error $E \approx 0.05$ and token $X_2 \approx 50$:
+  $$DV = \frac{0.05 \times 50}{6336} \times 1000 \approx \mathbf{0.39}$$
+* In active training, `DV` lives almost entirely in the fractional range of **`0.02` to `0.85`**!
+* With a linear step of $1.0$, `INT(0.39)` truncates to **`0`**. The entire dynamic range of `DV` is getting crushed into index 0!
+
+---
+
+### Method 1: The SQR "Compander" (The Analog VU Meter — Recommended)
+
+In 1980s signal processing, tape decks and audio gear used **logarithmic / square-root companders** so the needle danced actively to quiet whispers while still having headroom for peak explosions.
+
+We can apply the square-root curve directly using the 6510's native ROM `SQR()` routine:
+$$\mathbf{K = \text{INT}(\text{SQR}(\text{ABS}(GR)) \times 3.88)}$$
+
+*(Since $\text{SQR}(15.0) \times 3.88 \approx 3.873 \times 3.88 = 15.02$, it maps $0.0 \dots 15.0$ into $0 \dots 15$, but magnifies the fractional bottom end!)*
+
+#### How Fractional Gradients Now Map Under SQR:
+* $G < 0.07 \rightarrow \mathbf{K = 0}$ (Light Green scanline: true near-zero floor)
+* $G = 0.15 \rightarrow \mathbf{K = 1}$ (Center bar)
+* $G = 0.30 \rightarrow \mathbf{K = 2}$ (Crosshair)
+* $G = 0.50 \rightarrow \mathbf{K = 3}$ (Diamond)
+* $G = 0.75 \rightarrow \mathbf{K = 4}$ (Solid circle)
+* $G = 1.00 \rightarrow \mathbf{K = 4}$
+* $G = 2.00 \rightarrow \mathbf{K = 5}$
+* $G = 4.00 \rightarrow \mathbf{K = 8}$
+* $G = 8.00 \rightarrow \mathbf{K = 11}$
+* $G = 12.0 \rightarrow \mathbf{K = 13}$
+* $G = 15.0 \rightarrow \mathbf{K = 15}$ (**Solid Block / Cyan clamp!**)
+
+**Result:** `DV`'s typical values ($0.1 \dots 0.8$) now actively light up levels **1 through 4** instead of being frozen at 0!
+
+---
+
+### Method 2: Per-Matrix Scaling Factor (Gain Normalization)
+
+If `DW` operates in $0 \dots 15$ (because it is divided only by $S_2 = 1$), but `DV` operates in $0 \dots 1.5$ (because it is divided by $S_V = 6336$):
+* We can apply a **10× gain** to `DV` before calling `_DRAW_GRAD`:
+  ```basic
+  SA = M4 : GR = DV * 10 : GOSUB _DRAW_GRAD
+  ```
+* This stretches $0.0 \dots 1.5$ across the full $0 \dots 15$ ramp for `DV`, matching `DW`'s sensitivity!
+
+---
+
+### Method 3: Fourth-Root / Log Compander (Maximum Fractional Zoom)
+
+If `DV` is even smaller (often $< 0.1$):
+```basic
+K = INT(SQR(SQR(ABS(GR))) * 7.6) : IF K > 15 THEN K = 15
+```
+This turns even a tiny gradient of $0.02$ into Level 2!
+
+---
+
+### Recommendation
+
+**Method 1 (SQR Compander)** is by far the cleanest:
+1. It is a single drop-in line in `_DRAW_GRAD`:
+   ```basic
+   _DRAW_GRAD:
+   P = SA + I * 40 + J
+   K = INT(SQR(ABS(GR)) * 3.88) : IF K > 15 THEN K = 15
+   POKE P, GM(K)
+   POKE P + CA, GH(K)
+   RETURN
+   ```
+2. It handles both matrices seamlessly—`DV`'s subtle fractional steps get expanded across the first 5 glyphs, while `DW`'s larger values swing all the way through the upper registers up to 15!
+
+And regarding **Option 2 (The Oscilloscope Loss Sparkline)** on rows 9–11: that will look incredible underneath this. Whenever you're ready, we can wire up that real-time EKG trace!
+
+### Recommendation for Tomorrow
+**Option 1 (Column Alignment)** or **Option 3 (Attention Lock)** give the most immediate diagnostic payoff, and both leave the screen rock-solid without scrolling. 
+
+When we wire up the **AM matrix** tomorrow at `M5` (column 25), that top half of the screen is going to look like a million bucks! Have a great night!
