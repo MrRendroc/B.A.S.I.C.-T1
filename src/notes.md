@@ -246,24 +246,24 @@ Map the absolute magnitude of the gradient ($|DW|$ or $|DV|$, clamped $0\dots15$
 **Visual Diagnostic Effect:** When training starts, `DW` and `DV` flare up in orange, yellow, and red. As error drops to zero, the entire gradient matrix goes quiet, dark grey, and still.
 
 ### Proposed Code Implementation (`_DRAW_GRAD`):
-1. In **Module 0000**, define the 16-level glyph table `GM` and color palette table `GH`:
+1. In **Module 0000**, define the 16-level glyph table `GM` (Space at 0, Solid Block at 15) and color table `GH`:
    ```basic
    REM GRADIENT GLYPH AND COLOR LOOKUP TABLES (0 TO 15)
    DIM GM(15)
    FOR K = 0 TO 15 : READ GM(K) : NEXT K
-   DATA 100, 64, 118, 88, 81, 114, 108, 98, 97, 109, 102, 127, 236, 225, 228, 160
+   DATA 32, 100, 64, 118, 87, 81, 114, 108, 98, 97, 109, 102, 127, 236, 228, 160
 
    DIM GH(15)
    FOR K = 0 TO 15 : READ GH(K) : NEXT K
    DATA 11, 11, 11, 9, 9, 9, 2, 2, 8, 8, 8, 7, 7, 15, 15, 3
    ```
 
-2. In **Module 8000**, add optimized `_DRAW_GRAD`:
+2. In **Module 8000**, add optimized `_DRAW_GRAD` with SQR-Compander:
    ```basic
    _DRAW_GRAD:
    P = SA + I * 40 + J
-   REM GRADIENT DISPLAY USING PETSCII GLYPHS AND COLORS (0 TO 15)
-   K = INT(ABS(GR)) : IF K > 15 THEN K = 15
+   REM GRADIENT DISPLAY USING SQR-COMPANDER (0 TO 15)
+   K = INT(SQR(ABS(GR)) * 3.88) : IF K > 15 THEN K = 15
    POKE P, GM(K)
    POKE P + CA, GH(K)
    RETURN
@@ -381,28 +381,23 @@ If `DW` operates in $0 \dots 15$ (because it is divided only by $S_2 = 1$), but 
 
 ---
 
-### Method 3: Fourth-Root / Log Compander (Maximum Fractional Zoom)
+### Adopted Implementation: Method 1 — SQR Compander
 
-If `DV` is even smaller (often $< 0.1$):
+By using the single square root $\sqrt{|GR|} \times 3.88$:
+* **G = 0 (or below 0.066):** Truncates to Level 0 — quiet / near-zero floor.
+* **0.07 ≤ G ≤ 1.0:** Maps across **Levels 1 through 3**, providing smooth linear-like scaling for subtle nudges.
+* **1.0 ≤ G ≤ 14.9:** Smoothly compresses medium and large nudges across **Levels 4 through 14**.
+* **G ≥ 15.0:** Truncates to **Level 15**, displaying **Solid Block (code 160)** — instant visual alarm for clamped/saturated backprop.
+
 ```basic
-K = INT(SQR(SQR(ABS(GR))) * 7.6) : IF K > 15 THEN K = 15
+_DRAW_GRAD:
+P = SA + I * 40 + J
+REM GRADIENT DISPLAY USING SQR-COMPANDER (0 TO 15)
+K = INT(SQR(ABS(GR)) * 3.88) : IF K > 15 THEN K = 15
+POKE P, GM(K)
+POKE P + CA, GH(K)
+RETURN
 ```
-This turns even a tiny gradient of $0.02$ into Level 2!
-
----
-
-### Recommendation
-
-**Method 1 (SQR Compander)** is by far the cleanest:
-1. It is a single drop-in line in `_DRAW_GRAD`:
-   ```basic
-   _DRAW_GRAD:
-   P = SA + I * 40 + J
-   K = INT(SQR(ABS(GR)) * 3.88) : IF K > 15 THEN K = 15
-   POKE P, GM(K)
-   POKE P + CA, GH(K)
-   RETURN
-   ```
 2. It handles both matrices seamlessly—`DV`'s subtle fractional steps get expanded across the first 5 glyphs, while `DW`'s larger values swing all the way through the upper registers up to 15!
 
 And regarding **Option 2 (The Oscilloscope Loss Sparkline)** on rows 9–11: that will look incredible underneath this. Whenever you're ready, we can wire up that real-time EKG trace!
