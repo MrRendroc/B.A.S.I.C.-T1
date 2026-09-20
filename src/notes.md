@@ -406,3 +406,56 @@ And regarding **Option 2 (The Oscilloscope Loss Sparkline)** on rows 9–11: tha
 **Option 1 (Column Alignment)** or **Option 3 (Attention Lock)** give the most immediate diagnostic payoff, and both leave the screen rock-solid without scrolling. 
 
 When we wire up the **AM matrix** tomorrow at `M5` (column 25), that top half of the screen is going to look like a million bucks! Have a great night!
+
+---
+
+## Oscilloscope Loss Sweep (Row 11)
+
+### Overview
+A real-time, single-row CRT-style oscilloscope loss trace rendered on **Row 11** (`OA = 1024 + 40 * 10`). As training proceeds, backpropagation loss `ER` is plotted across columns 0 to 39 using an in-place overwrite sweep (`XP`), wrapping back to column 0 without screen clears.
+
+### 8-Level Vertical Bar Palette (No Empty Space)
+Every level provides an exact **1-scanline ($1/8 = 12.5\%$) vertical height increment** anchored to the bottom baseline of the character cell:
+
+| Level ($K$) | Fill % | Scanlines Solid | PETSCII Code | Screen Code `OB(K)` | Thermal Color `OC(K)` | Visual Pattern (Rows 0 to 7) |
+| :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **0** | **12.5%** | **1 / 8** | `164` | **`100`** | **Green (`5`)** | `........`<br>`........`<br>`........`<br>`........`<br>`........`<br>`........`<br>`........`<br>`########` |
+| **1** | **25.0%** | **2 / 8** | `175` | **`111`** | **Green (`5`)** | `........`<br>`........`<br>`........`<br>`........`<br>`........`<br>`........`<br>`########`<br>`########` |
+| **2** | **37.5%** | **3 / 8** | `185` | **`121`** | **Light Green (`13`)** | `........`<br>`........`<br>`........`<br>`........`<br>`........`<br>`########`<br>`########`<br>`########` |
+| **3** | **50.0%** | **4 / 8** | `226` | **`98`** | **Yellow (`7`)** | `........`<br>`........`<br>`........`<br>`........`<br>`########`<br>`########`<br>`########`<br>`########` |
+| **4** | **62.5%** | **5 / 8** | Rev `184` | **`248`** | **Yellow (`7`)** | `........`<br>`........`<br>`........`<br>`########`<br>`########`<br>`########`<br>`########`<br>`########` |
+| **5** | **75.0%** | **6 / 8** | Rev `183` | **`247`** | **Orange (`8`)** | `........`<br>`........`<br>`########`<br>`########`<br>`########`<br>`########`<br>`########`<br>`########` |
+| **6** | **87.5%** | **7 / 8** | Rev `227` | **`227`** | **Orange (`8`)** | `........`<br>`########`<br>`########`<br>`########`<br>`########`<br>`########`<br>`########`<br>`########` |
+| **7** | **100.0%** | **8 / 8** | Rev Space | **`160`** | **Red (`2`)** | `########`<br>`########`<br>`########`<br>`########`<br>`########`<br>`########`<br>`########`<br>`########` |
+
+### PETSCII vs. Screen Code Translation Mechanics
+Commodore BASIC uses PETSCII (`CHR$`), whereas Screen RAM ($0400–$07FF) stores physical Screen Display Codes indexing the Character Generator ROM ($D000):
+
+1. **Shifted Graphics (PETSCII 160–191):**
+   $$\text{Screen Code} = \text{PETSCII} - 64$$
+   * `164 - 64 = 100` (Lower 1/8)
+   * `175 - 64 = 111` (Lower 1/4)
+   * `183 - 64 = 119` (Upper 1/4)
+   * `184 - 64 = 120` (Upper 3/8)
+   * `185 - 64 = 121` (Lower 3/8)
+2. **Commodore-Key Graphics (PETSCII 192–254):**
+   $$\text{Screen Code} = \text{PETSCII} - 128$$
+   * `226 - 128 = 98` (Lower Half)
+   * `227 - 128 = 99` (Upper 1/8)
+3. **Reverse Video Logic:**
+   Inverting a character in Screen RAM adds 128 (bit 7 set) to the base Screen Code:
+   $$\text{Inverted Screen Code} = \text{Base Screen Code} + 128$$
+   * **Reverse 184:** Base Screen Code 120 $\to 120 + 128 =$ **`248`** (5/8 bar)
+   * **Reverse 183:** Base Screen Code 119 $\to 119 + 128 =$ **`247`** (6/8 bar = 75%)
+   * **Reverse 227:** Base Screen Code 99 $\to 99 + 128 =$ **`227`** (7/8 bar = 87.5%)
+   * **Reverse Space:** Base Screen Code 32 $\to 32 + 128 =$ **`160`** (8/8 solid block)
+
+### Plotting Routine (`_PLOT_SCOPE`):
+```basic
+_PLOT_SCOPE:
+K = INT(SQR(ER) * 10) : IF K > 7 THEN K = 7
+POKE OA + XP, OB(K)
+POKE OA + CA + XP, OC(K)
+XP = XP + 1 : IF XP > 39 THEN XP = 0
+RETURN
+```
