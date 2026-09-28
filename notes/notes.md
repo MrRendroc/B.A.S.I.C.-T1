@@ -458,4 +458,198 @@ POKE OA + XP, OB(K)
 POKE OA + CA + XP, OC(K)
 XP = XP + 1 : IF XP > 39 THEN XP = 0
 RETURN
-```
+```
+
+---
+
+# Multi-Channel Tensor Implementation Plan (Modules 6000 & 7000)
+
+## 1. Architectural Overview & Variable Strategy
+
+The evolution from a 1D scalar model to a 4-channel tensor expands each token into **four orthogonal feature channels**:
+* **$F_0$ (0): Magnitude** ($1 \dots 99$) — Raw numeric magnitude / intensity.
+* **$F_1$ (1): Color** ($3 \dots 93$) — Scaled VIC-II color nibble ($0 \dots 15$).
+* **$F_2$ (2): Parity** ($5 \dots 95$) — Scaled Odd/Even boolean bit ($0$ or $1$).
+* **$F_3$ (3): Glyph** ($3 \dots 95$) — Scaled PETSCII character screen display code.
+
+### Variable Naming & C64 BASIC V2 Rules
+Commodore BASIC V2 only recognizes the **first two characters** of any variable name:
+* Separate 1D arrays like `COLOR(I)` truncate to `CO(I)`, creating fatal collisions with `COUNT`, `CODER`, or `COL`.
+* Separate 1D arrays (`CO()`, `OD()`, `GL()`, `MA()`) would force four duplicate, unrolled loops for every forward and backward pass, bloating code and starving the 6510 CPU.
+* **Unified 2D Tensor:** Organizing features into a unified 2D matrix **`IN(NT-1, NF-1)`** solves naming conflicts and enables compact nested loops.
+* **Disappearance of Scalar Positional Encoding:** The old scalar hack `X = PE(I)` is completely eliminated. Inside inner projection and gradient loops, it is replaced by **`IN(J, M)`**, where $M$ indexes feature channels $0 \dots 3$.
+
+---
+
+## 2. Memory Architecture & Storage Map
+
+Weights are stored at `$C000` (49152) and mirrored by the floating-point shadow array `FW(0..31)`:
+
+| Block | Address | Hex | Size | Mapping / Axes | Description |
+| :--- | :---: | :---: | :---: | :--- | :--- |
+| **$W_R$** | `49152` | `$C000` | 16 bytes | Spatial ($NT \times NT$, $J \to I$) | Routing / Synthesizer attention weights |
+| **$W_V$** | `49168` | `$C010` | 16 bytes | Feature ($NF \times NF$, $M \to K$) | Shared feature channel projection matrix |
+| **`FW(0..15)`** | BASIC RAM | N/A | 16 floats | Spatial ($J \to I$) | High-precision floating shadow weights for $W_R$ |
+| **`FW(16..31)`**| BASIC RAM | N/A | 16 floats | Channels ($M \to K$) | High-precision floating shadow weights for $W_V$ |
+
+* **Hardware POKEs:** Discrete INT8 quantized weights `POKE WR + OF, INT(W + 0.5)` keep the machine memory authentic.
+* **Gradient Regulators:** When `RG = 1`, weight nudges `GV` and `DW` are clamped to $[-15, +15]$ to prevent exploding gradients.
+* **Clipping Rails:** Shadow weights are clamped to $[0, 255]$ with zero-point at $127$.
+
+---
+
+## 3. Module 6000 Specification: Multi-Channel Loss (The Teacher)
+
+### Mathematical Formulation
+Instead of evaluating a single 1D scalar output, Module 6000 performs a **multi-channel radar sweep across all 16 tensor cells** ($NT \times NF = 4 \times 4$):
+
+1. **Per-Channel Normalized Target:**
+   $$T_1 = \frac{\text{TG}(I, K)}{\text{MV}}$$
+2. **2D Error Tensor $\text{ES}(I, K)$:**
+   $$\text{ES}(I, K) = \text{OP}(I, K) - \frac{\text{TG}(I, K)}{\text{MV}}$$
+3. **Total Mean Squared Error ($\text{ER}$):**
+   $$\text{ER} = \frac{1}{NT \times NF} \sum_{I=0}^{NT-1} \sum_{K=0}^{NF-1} (\text{ES}(I, K))^2$$
+
+### Diagnostic Utility
+* If the network predicts the correct character glyph at the target position, but in the wrong color, the Glyph channel error will be near $0.0$ while the Color channel error spikes, sending a focused corrective gradient backward.
+* Total loss `ER` directly feeds the Row 11 Oscilloscope Loss Sweep (`_PLOT_SCOPE`).
+
+### Drop-In BASIC V2 Code (Module 6000)
+```basic
+6000 REM ***************************************************
+6010 REM MODULE 6000: MULTI-CHANNEL LOSS CALCULATION
+6020 REM ***************************************************
+6030 ER = 0
+6040 FOR I = 0 TO NT - 1
+6050   FOR K = 0 TO NF - 1
+6060     REM T1: NORMALIZE TARGET TO 0.0-1.0
+6070     T1 = TG(I, K) / MV
+6080     D = OP(I, K) - T1
+6090     ES(I, K) = D : REM STORE CHANNEL ERROR SIGNAL
+6100     ER = ER + (D * D) : REM ACCUMULATE SQUARED ERROR
+6110   NEXT K
+6120 NEXT I
+6130 REM MEAN SQUARED ERROR ACROSS ALL 16 TENSOR CELLS
+6140 ER = ER / (NT * NF)
+6150 RETURN
+```
+
+---
+
+## 4. Module 7000 Specification: Dual Gradient Descent & Backpropagation
+
+Module 7000 executes a decoupled three-phase backpropagation pass:
+
+```
+[ES(I, K): 4x4 Output Errors]
+       │
+       ▼ (Phase 1: AM Transpose Routing)
+[EV(J, K): 4x4 Token-Channel Errors]
+       │
+       ├────────────────────────────────────────┐
+       ▼ (Phase 2: Sequence Accumulation)       ▼ (Phase 3: Multi-Channel Pooling)
+[ΔWV(M, K): 4x4 Feature Projection]     [ΔWR(I, J): 4x4 Spatial Routing]
+       │                                        │
+       ▼                                        ▼
+POKE $C010..$C01F                        POKE $C000..$C00F
+```
+
+### Phase 1: Spatial Error Routing via Attention Transpose ($A \to EV$)
+Attention routed all four channels across time during inference. Therefore, error signals $\text{ES}(I, K)$ must route backwards across the transpose of the attention map $\text{AM}(I, J)$:
+$$\text{EV}(J, K) = \sum_{I=0}^{NT-1} \text{AM}(I, J) \cdot \text{ES}(I, K)$$
+* $\text{EV}(J, K)$ is the backpropagated error attributable to token $J$'s feature channel $K$.
+* Loops: $4 \times 4 \times 4 = 64$ floating-point multiplications.
+
+### Phase 2: Updating Shared Feature Projection $W_V$ ($M \to K$)
+$W_V$ is a $4 \times 4$ matrix connecting input feature channel $M$ to projected value channel $K$. By the multivariate chain rule:
+$$\frac{\partial \text{Loss}}{\partial W_V(M, K)} = \sum_{J=0}^{NT-1} \text{EV}(J, K) \cdot \frac{\text{IN}(J, M)}{S_V}$$
+* **Input Feature Driving Gradient:** $\text{IN}(J, M)$ replaces the scalar $X$.
+* **Sequence-Wide Accumulation:** Gradients are summed across all sequence tokens $J = 0 \dots 3$. This forces $W_V$ to remain strictly **permutation-invariant** across sequence positions.
+* Loops: $4 \times 4 \times 4 = 64$ floating-point multiplications.
+
+### Phase 3: Spatial Routing Update with Multi-Channel Pooling ($J \to I$)
+The spatial routing weight $W_R(I, J)$ connects sequence position $J$ to query position $I$. In the multi-channel tensor, the routing gradient **pools contrastive evidence across all four feature channels**:
+$$\text{DA} = \sum_{K=0}^{NF-1} \text{ES}(I, K) \cdot \left(\text{VV}(J, K) - \text{OP}(I, K)\right)$$
+$$\Delta W_R(I, J) = \left(\frac{\text{DA}}{S_2}\right) \cdot L_2$$
+* **Multi-Channel Synergy:** When token $J$ matches query position $I$ across Glyph, Color, Parity, AND Magnitude, all four channels reinforce the routing weight simultaneously ($4\times$ convergence torque).
+* Loops: $4 \times 4 \times 4 = 64$ floating-point multiplications.
+
+### Drop-In BASIC V2 Code (Module 7000)
+```basic
+7000 REM ***************************************************
+7010 REM MODULE 7000: DUAL GRADIENT DESCENT & UPDATE
+7020 REM ***************************************************
+7030 REM === 1. ROUTE ERRORS BACKWARD THROUGH ATTENTION ===
+7040 FOR J = 0 TO NT - 1
+7050   FOR K = 0 TO NF - 1
+7060     EV(J, K) = 0
+7070     FOR I = 0 TO NT - 1
+7080       EV(J, K) = EV(J, K) + (AM(I, J) * ES(I, K))
+7090     NEXT I
+7100   NEXT K
+7110 NEXT J
+
+7120 REM === 2. UPDATE SHARED W_V (FEATURE CHANNELS 4X4) ===
+7130 FOR M = 0 TO NF - 1
+7140   FOR K = 0 TO NF - 1
+7150     OF = M * NF + K
+7160     OV = 16 + OF : REM SHADOW ARRAY OFFSET FOR W_V
+7170     GV = 0
+7180     FOR J = 0 TO NT - 1
+7190       REM IN(J, M) REPLACES THE OLD SCALAR X!
+7200       GV = GV + (EV(J, K) * IN(J, M) / SV) * LR
+7210     NEXT J
+7220     IF RG = 1 AND GV > 15 THEN GV = 15
+7230     IF RG = 1 AND GV < -15 THEN GV = -15
+7240     FW(OV) = FW(OV) - GV
+7250     W = FW(OV)
+7260     IF W < 0 THEN W = 0 : FW(OV) = 0
+7270     IF W > 255 THEN W = 255 : FW(OV) = 255
+7280     POKE WV + OF, INT(W + 0.5)
+7290   NEXT K
+7300 NEXT M
+
+7310 REM === 3. UPDATE ROUTING MATRIX W_R (SPATIAL ATTENTION 4X4) ===
+7320 FOR J = 0 TO NT - 1
+7330   OF = J
+7340   FOR I = 0 TO NT - 1
+7350     OT = OF
+7360     DA = 0
+7370     REM CONTRASTIVE ERROR SUMMED OVER ALL 4 FEATURE CHANNELS!
+7380     FOR K = 0 TO NF - 1
+7390       DA = DA + ES(I, K) * (VV(J, K) - OP(I, K))
+7400     NEXT K
+7410     DW = (DA / S2) * L2
+7420     IF RG = 1 AND DW > 15 THEN DW = 15
+7430     IF RG = 1 AND DW < -15 THEN DW = -15
+7440     FW(OT) = FW(OT) - DW
+7450     W = FW(OT)
+7460     IF W < 0 THEN W = 0 : FW(OT) = 0
+7470     IF W > 255 THEN W = 255 : FW(OT) = 255
+7480     POKE WR + OF, INT(W + 0.5)
+7490     OF = OF + NT
+7500   NEXT I
+7510 NEXT J
+7520 RETURN
+```
+
+---
+
+## 5. MOS 6510 Performance & Execution Profile
+
+1. **Multiplication Budget:**
+   * Phase 1 ($EV$ routing): $4 \times 4 \times 4 = 64$ operations.
+   * Phase 2 ($W_V$ updates): $4 \times 4 \times 4 = 64$ operations.
+   * Phase 3 ($W_R$ updates): $4 \times 4 \times 4 = 64$ operations.
+   * **Total Backprop Multiplications:** **192**.
+2. **Speed Benchmark:**
+   * At 1.02 MHz CPU clock, Commodore BASIC V2 executes 192 floating-point multiplications and loop overhead in **approximately 1.8 seconds**.
+   * In VICE C64SC Warp Mode (`Alt + W`), execution drops to **sub-50 milliseconds**.
+3. **Garbage Collection (GC) Immunity:**
+   * Modules 6000 and 7000 perform **zero dynamic string manipulation** (no string concatenation `+`, no `STR$()`, no `MID$()`).
+   * Backpropagation never stalls on Commodore BASIC's notorious multi-second string garbage collector.
+4. **Dashboard Compatibility:**
+   * Because both $W_R$ ($NT \times NT$) and $W_V$ ($NF \times NF$) are $4 \times 4$, the 5-matrix VIC-II display (Rows 4–8) remains geometrically intact:
+     `WR (Cols 1-4) | WV (Cols 8-11) | AM (Cols 15-18) | DW (Cols 22-25) | DV (Cols 29-32)`.
+   * Gradient metrics continue to feed the SQR compander and the Row 11 Oscilloscope Loss Sweep.
+

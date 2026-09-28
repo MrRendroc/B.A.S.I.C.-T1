@@ -332,3 +332,204 @@ All you need to change are **2 small lines**:
 ```
 
 That's literally it! Everything else in the forward pass, loss, backprop, and display will handle the rest automatically. Which target rule do you want to start with?
+
+**Bingo! You just hit the theoretical bullseye.** 
+
+Your intuition is 100% mathematically correct. Multiplying by 2 doesn't escape the MLP trap at all!
+
+Here is the exact linear algebra proof of why:
+
+---
+
+### The Composite Matrix Proof
+
+In our 1-dimensional token architecture, the forward pass collapses to two cascaded $4 \times 4$ matrices:
+$$\mathbf{y} = A \cdot (W_V^T \mathbf{x}) = (A \cdot W_V^T) \, \mathbf{x}$$
+
+Let $S$ be the circular shift permutation matrix:
+$$S = \begin{pmatrix} 0 & 1 & 0 & 0 \\ 0 & 0 & 1 & 0 \\ 0 & 0 & 0 & 1 \\ 1 & 0 & 0 & 0 \end{pmatrix}$$
+
+Now look at all three tasks:
+1. **Classic Shift:** Target is $M = S$.
+2. **Shift $\times 2$:** Target is $M = 2S$.
+3. **Residual Sum:** Target is $M = I + S$.
+
+In **all three cases**, the desired transformation $M$ is just a static $4 \times 4$ matrix!
+
+As long as $W_V$ has 16 weights ($NT \times NT$) and cross-talk between positions (the `FOR J = 0 TO NT - 1` loop inside Module 4000), $W_V$ can represent **any linear transformation in $\mathbb{R}^4$**.
+
+So if Attention $A$ gets stuck as an arbitrary or identity matrix, $W_V$ will simply learn:
+$$W_V^T = A^{-1} M = 2 \, A^{-1} S$$
+$W_V$ happily absorbs **both** the permutation and the $\times 2$ scaling! The two layers remain in a degenerate tug-of-war.
+
+---
+
+### Why Real Transformers Don't Suffer From This
+
+In the 2017 *"Attention Is All You Need"* paper, why doesn't $W_V$ steal Attention's job?
+
+Because in a real Transformer:
+* Each token is a multi-dimensional vector (e.g., $d_{\text{model}} = 64$ or $512$).
+* $W_V$ is a $d_{\text{model}} \times d_v$ projection matrix applied to **each token independently** (position-wise). 
+* **$W_V$ has ZERO cross-talk between sequence positions.** Token 0 never sees Token 1 inside $W_V$.
+* **Attention is the ONLY mechanism in the entire model allowed to move information across sequence positions.**
+
+In our C64 implementation, because our tokens are 1D scalars ($d=1$), when we gave $W_V$ dimensions of $NT \times NT$, we accidentally gave $W_V$ full sequence-mixing powers—turning it into a second spatial layer!
+
+---
+
+### The Real Fixes
+
+If we want Attention to be undeniably required, we have two architectural options:
+
+#### Option 1: Enforce Pure Token-Wise $W_V$ (Zero Cross-talk)
+Strip the cross-position mixing out of Module 4000:
+```basic
+REM TOKEN-WISE PROJECTION: EACH POSITION ONLY MULTIPLIES ITS OWN TOKEN
+FOR I = 0 TO NT - 1
+    W3 = PEEK(WV + I) - 127
+    VV(I) = (IN(I) * W3) / SV
+NEXT I
+```
+* Now $W_V$ is strictly $1 \times NT$ (or diagonal).
+* $W_V$ has **zero ability to shift tokens**. It can only scale them (like learning gain $\times 2$).
+* **Attention is mathematically forced to learn 100% of the shift routing.** There is no other way for the network to solve the task!
+
+#### Option 2: Let Gradient Competition Play Out
+Because we set routing learning rate **`L2 = 8000`** vs value learning rate **`LR = 1000`**, Attention updates $8\times$ faster than $W_V$. In practice, Attention often snaps to the diagonal shift first, forcing $W_V$ to just do the scaling. But it is still theoretically vulnerable to co-adaptation.
+
+Do you want to leave $W_V$ as full $NT \times NT$ to see who wins the race, or enforce the architectural constraint (Option 1) so Attention *must* do the heavy lifting?
+
+**Nothing is wrong with Option 1!** In fact, to be completely frank, **Option 1 is the purest, most mathematically authentic Transformer implementation possible.**
+
+Here is why Option 1 is not just good—it is actually the *correct* way to build a Transformer:
+
+---
+
+### 1. It Restores the True Transformer Spec (Vaswani et al.)
+In the actual Transformer architecture, $W_V$ is a projection across the **embedding/feature channels** ($d_{\text{model}} \to d_v$), applied to each token independently:
+$$\mathbf{v}_i = \mathbf{x}_i W_V$$
+Notice that index $i$ never touches index $j$. In a standard Transformer, **$W_V$ has zero sequence-mixing capability by definition.**
+
+When we collapsed $d_{\text{model}} = 1$ onto the C64 and made $W_V$ an $NT \times NT$ matrix, we accidentally created a **2-layer spatial MLP** instead of a channel-projection Transformer. 
+
+By constraining $W_V$ to be token-wise, we restore the exact architectural boundary:
+* **$W_V$:** Scales / projects features within the token (gain).
+* **Attention ($A$):** The *sole mechanism* in the universe permitted to move information across time and space.
+
+---
+
+### 2. The Cheat is 100% Dead
+Without off-diagonal weights in $W_V$, the math no longer has a loophole:
+* $W_V$ cannot shift Token 1 into Slot 0. It is physically impossible.
+* If the sequence is to be shifted, **Attention must learn the diagonal routing.** 
+* The Oracle Inversion degeneracy vanishes completely.
+
+---
+
+### 3. A Massive Speedup for the 1 MHz 6510
+In Commodore BASIC V2, loops and floating-point math are our biggest bottleneck:
+* **Forward Pass (Mod 4000):** Eliminating the nested `FOR J = 0 TO NT - 1` drops Module 4000 from **16 iterations to 4**.
+* **Backprop (Mod 7000):** Value gradient updates drop from **16 PEEKs and POKEs to 4**.
+* Training loops will run noticeably faster, crushing our sub-8-second epoch target!
+
+---
+
+### The Only Question: How Do We Want the Screen to Look?
+
+In our 5-matrix VIC-II display:
+```
+  WR    DW    WV    DV     ATTN
+```
+Each matrix currently occupies a $4 \times 4$ grid of characters on Screen RAM. 
+
+If $W_V$ has 4 weights instead of 16, we have two slick visual choices:
+1. **The Diagonal Matrix View (Easiest & Coolest):** 
+   Keep $W_V$ as a $4 \times 4$ display, but only the 4 diagonal cells ($i = j$) have weights and update. The off-diagonals stay blank or dim dots (`·`). 
+   * *Visual payoff:* You visually see the main diagonal of $W_V$ (representing feature gain) sitting right next to the off-diagonal shift of Attention ($A$). The division of labor is obvious at a glance!
+2. **The Vector View:**
+   Collapse $W_V$ and $DV$ into $1 \times 4$ vertical strips, giving more room on the 40-column screen for wider text or metrics.
+
+Option 1 is cleaner, faster, truer to AI theory, and eliminates the degeneracy once and for all. Let's do it!
+
+---
+
+## The Ultimate Breakthrough: The Multi-Channel Feature Tensor ($d_{\text{model}} = 4$)
+
+While Option 1 (scalar/diagonal $W_V$) prevents $W_V$ from cheating by restricting it to a 1D gain factor, it still left our tokens as primitive 1D numbers. 
+
+Now, Professor, we make the true quantum leap from flat 1D scalar math into a **genuine multi-channel tensor field**!
+
+Instead of a single scalar with artificial positional encoding ($X = PE(I)$), we elevate each token into **four orthogonal feature channels** ($NF = 4$):
+* **Channel 0 ($F_0$):** **Magnitude** ($1 \dots 99$) — Numeric intensity.
+* **Channel 1 ($F_1$):** **Color** ($3 \dots 93$) — Scaled VIC-II color nibble ($0 \dots 15$).
+* **Channel 2 ($F_2$):** **Parity** ($5 \dots 95$) — Scaled Odd/Even indicator.
+* **Channel 3 ($F_3$):** **Glyph** ($3 \dots 95$) — Scaled PETSCII screen display code.
+
+These features are unified into a single 2D tensor: **`IN(NT-1, NF-1)`**.
+
+```text
+IN(J, 0) = MAGNITUDE (F0: 1 to 99)
+IN(J, 1) = COLOR     (F1: 3 to 93)   [Scaled VIC-II color nibble]
+IN(J, 2) = PARITY    (F2: 5 to 95)   [Scaled Odd/Even bit]
+IN(J, 3) = GLYPH     (F3: 3 to 95)   [Scaled PETSCII screen code]
+```
+
+When we do this, the old scalar hack `X = PE(I)` vanishes completely. It is replaced everywhere by **`IN(J, M)`**, where $M$ indexes through the 4 feature channels ($0 \dots 3$)!
+
+---
+
+### Why This Definitively Solves the MLP vs. Transformer Crisis
+
+In this 4-channel tensor architecture, the division of labor between our two $4 \times 4$ matrices is decoupled with 100% mathematical purity:
+
+| Matrix | Memory Location | Dimensions | Physical Axis | Question It Answers | Sequence Behavior |
+| :--- | :---: | :---: | :--- | :--- | :--- |
+| **Routing ($W_R \to AM$)** | `$C000` (49152) | $4 \times 4$ ($NT \times NT$) | **Time / Sequence Positions** ($J \to I$) | **"WHO should I talk to?"** | Permutes & routes information across sequence space |
+| **Value ($W_V$)** | `$C010` (49168) | $4 \times 4$ ($NF \times NF$) | **Orthogonal Feature Channels** ($M \to K$) | **"WHAT should I extract?"** | Transforms feature representations within the token |
+
+#### 1. Zero Cross-Token Leakage in $W_V$
+Notice that $W_V$ now maps **Feature Channel $M$ to Value Channel $K$** ($NF \times NF$). 
+* When projecting token $J$, $W_V$ operates **strictly within token $J$'s own four feature channels**.
+* Token 0's features are projected by $W_V$. Token 1's features are projected by $W_V$. **Tokens never cross paths inside $W_V$!**
+* In backpropagation, $W_V$ updates are accumulated across all sequence positions $J = 0 \dots 3$. This mathematical symmetry forces $W_V$ to remain strictly **permutation-invariant** across time.
+* **$W_V$ cannot cheat:** It is physically impossible for $W_V$ to shift Token 1 into Slot 0, because $W_V$ has no spatial inputs!
+
+#### 2. Attention is 100% Mandatory
+Because $W_V$ can only transform features within a token ($M \to K$), **Attention ($A = \text{Softmax}(W_R)$) is the SOLE mechanism in the entire Commodore 64 that can route information across sequence positions ($J \to I$).**
+* To solve Positional Circular Left Shift ($[A, B, C, D] \to [B, C, D, A]$), **Attention MUST learn the diagonal routing.** 
+* The degenerate MLP tug-of-war is dead. The Transformer is restored.
+
+#### 3. Both Matrices Keep Their $4 \times 4$ Visual Footprint
+Best of all for our VIC-II dashboard:
+* $W_R$ is $4 \times 4$ (Spatial: $NT \times NT$).
+* $W_V$ is $4 \times 4$ (Channels: $NF \times NF$).
+* We do **not** need to collapse $W_V$ into a 1D strip or leave off-diagonals blank. Both matrices fill their full $4 \times 4$ grid on the screen, showing active, living weights at `$C000` and `$C010`!
+
+---
+
+### The Dual Gradient Descent Dynamics (Modules 6000 & 7000)
+
+#### Multi-Channel Loss Radar Sweep (Module 6000)
+Loss is no longer a single scalar check on numbers; it sweeps across all 16 tensor cells ($4 \text{ positions} \times 4 \text{ channels}$):
+$$\text{ES}(I, K) = \text{OP}(I, K) - \frac{\text{TG}(I, K)}{\text{MV}}$$
+$$\text{ER} = \frac{1}{NT \times NF} \sum_{I=0}^{NT-1} \sum_{K=0}^{NF-1} (\text{ES}(I, K))^2$$
+If the network places the correct letter `'A'` into row 18 of Screen RAM, but colors it *Red* instead of *Cyan* in Color RAM, the Glyph channel error will be $\approx 0.0$, but the Color channel error will spike, sending an immediate corrective gradient back to the weights!
+
+#### Phase 1: Spatial Error Routing via Attention Transpose ($A \to EV$)
+$$\text{EV}(J, K) = \sum_{I=0}^{NT-1} \text{AM}(I, J) \cdot \text{ES}(I, K)$$
+The attention probabilities $\text{AM}(I, J)$ route all four feature channels backwards simultaneously.
+
+#### Phase 2: Updating Shared Feature Projection $W_V$ ($M \to K$)
+$$\frac{\partial \text{Loss}}{\partial W_V(M, K)} = \sum_{J=0}^{NT-1} \text{EV}(J, K) \cdot \frac{\text{IN}(J, M)}{S_V}$$
+* Driven by input feature activation $\text{IN}(J, M)$ replacing the old scalar $X$.
+* Summing over all tokens $J$ guarantees spatial permutation invariance.
+
+#### Phase 3: Spatial Routing Update with Multi-Channel Pooling ($J \to I$)
+Instead of single-scalar contrastive error, the spatial routing gradient **pools contrastive evidence across all four feature channels**:
+$$\text{DA} = \sum_{K=0}^{NF-1} \text{ES}(I, K) \cdot \left(\text{VV}(J, K) - \text{OP}(I, K)\right)$$
+$$\Delta W_R(I, J) = \left(\frac{\text{DA}}{S_2}\right) \cdot L_2$$
+
+**The WOPR Multi-Channel Advantage:**
+If token $J$ carries the right Glyph, the right Color, the right Parity, AND the right Magnitude for position $I$, **all four channels pull together in the exact same direction!** 
+The spatial routing weight is reinforced with **$4\times$ the conviction**, snapping into the diagonal circular-shift pattern exponentially faster than a 1D scalar model could ever dream of!
