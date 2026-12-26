@@ -1,6 +1,8 @@
 # PROJECT: B.A.S.I.C.-T1
 ## Mission: Single-Layer Transformer on Commodore 64 BASIC V2
 
+> **Note:** This is a work-in-progress hobby experiment exploring neural network architectures on vintage 8-bit hardware. It is provided as-is for reference and curiosity, and is not actively maintained for general support.
+
 B.A.S.I.C-T1 is a 4-token context window, single-layer, single-head Transformer model. It utilizes an INT8-quantized forward pass with mixed-precision, floating-point gradient accumulation for training. The architecture features Synthesizer Attention (also called Static Routing)and relies on full-batch Gradient Descent without a dedicated optimizer, implemented entirely natively in 8-bit Commodore BASIC V2.
 
 ## 1. Architecture & Strategy
